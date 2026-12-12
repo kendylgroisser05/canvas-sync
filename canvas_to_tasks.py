@@ -1,22 +1,22 @@
 """
-Canvas -> Google Tasks weekly sync.
+Canvas -> Google Tasks weekly sync (uses your Canvas calendar feed, no token needed).
 
 One-time setup (run on your own computer):
-    pip install requests google-api-python-client google-auth-oauthlib
+    pip install requests google-api-python-client google-auth-oauthlib tzdata icalendar
     python canvas_to_tasks.py --auth      # prints the Google secrets you need
 
 Weekly run (GitHub Actions does this for you):
     python canvas_to_tasks.py
 
 Environment variables:
-    CANVAS_URL            e.g. https://yourschool.instructure.com
-    CANVAS_TOKEN          Canvas access token
+    CANVAS_ICS_URL       your Canvas Calendar Feed link
     GOOGLE_CLIENT_ID
     GOOGLE_CLIENT_SECRET
     GOOGLE_REFRESH_TOKEN
-    TIMEZONE              optional, default America/New_York
+    TIMEZONE             optional, default America/New_York
 """
 import os
+import re
 import sys
 import datetime as dt
 from zoneinfo import ZoneInfo
@@ -42,32 +42,46 @@ def run_auth():
 
 
 def get_canvas_items(start, end):
-    base = os.environ["CANVAS_URL"].rstrip("/")
-    headers = {"Authorization": f"Bearer {os.environ['CANVAS_TOKEN']}"}
-    url = f"{base}/api/v1/planner/items"
-    params = {
-        "start_date": start.astimezone(dt.timezone.utc).isoformat(),
-        "end_date": end.astimezone(dt.timezone.utc).isoformat(),
-        "per_page": 100,
-    }
+    """Read assignments due between start and end from the Canvas calendar feed."""
+    from icalendar import Calendar
+
+    url = os.environ["CANVAS_ICS_URL"].strip().replace("webcal://", "https://")
+    r = requests.get(url, timeout=30)
+    r.raise_for_status()
+    cal = Calendar.from_ical(r.content)
+
     items = []
-    while url:
-        r = requests.get(url, headers=headers, params=params, timeout=30)
-        r.raise_for_status()
-        items.extend(r.json())
-        url = r.links.get("next", {}).get("url")
-        params = None  # the "next" link already includes them
-    return base, items
+    for ev in cal.walk("VEVENT"):
+        uid = str(ev.get("UID", ""))
+        if not uid.startswith("event-assignment-"):
+            continue  # skip plain calendar events; keep assignments/quizzes
+        raw = ev.get("DTSTART")
+        if raw is None:
+            continue
+        d = raw.dt
+        if isinstance(d, dt.datetime):
+            if d.tzinfo is None:
+                d = d.replace(tzinfo=dt.timezone.utc)
+            due, has_time = d.astimezone(TZ), True
+        else:  # all-day item
+            due, has_time = dt.datetime(d.year, d.month, d.day, tzinfo=TZ), False
+        if not (start <= due < end):
+            continue
 
-
-def is_done(item):
-    override = item.get("planner_override") or {}
-    if override.get("marked_complete"):
-        return True
-    subs = item.get("submissions")
-    if isinstance(subs, dict) and (subs.get("submitted") or subs.get("excused")):
-        return True
-    return False
+        title = str(ev.get("SUMMARY", "Untitled"))
+        course = ""
+        m = re.search(r"\s*\[([^\]]+)\]\s*$", title)  # Canvas adds "[COURSE]"
+        if m:
+            course, title = m.group(1), title[: m.start()]
+        items.append({
+            "uid": uid,
+            "title": title.strip(),
+            "course": course,
+            "due": due,
+            "has_time": has_time,
+            "link": str(ev.get("URL", "")),
+        })
+    return items
 
 
 def get_tasks_service():
@@ -89,8 +103,8 @@ def get_or_create_list(svc):
     return svc.tasklists().insert(body={"title": LIST_NAME}).execute()["id"]
 
 
-def existing_links(svc, list_id):
-    """Links already in the list (including completed), so we never duplicate."""
+def existing_ids(svc, list_id):
+    """IDs already in the list (including completed), so we never duplicate."""
     seen, token = set(), None
     while True:
         resp = svc.tasks().list(
@@ -109,34 +123,25 @@ def main():
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + dt.timedelta(days=7)
 
-    base, items = get_canvas_items(start, end)
+    items = get_canvas_items(start, end)
     svc = get_tasks_service()
     list_id = get_or_create_list(svc)
-    seen = existing_links(svc, list_id)
+    seen = existing_ids(svc, list_id)
 
     added = 0
-    for item in items:
-        if is_done(item):
+    for it in items:
+        if it["uid"] in seen:
             continue
-        p = item.get("plannable", {})
-        due_raw = p.get("due_at") or item.get("plannable_date")
-        if not due_raw:
-            continue
-        due = dt.datetime.fromisoformat(due_raw.replace("Z", "+00:00")).astimezone(TZ)
-        link = base + item["html_url"] if item.get("html_url", "").startswith("/") else item.get("html_url", "")
-        if link in seen:
-            continue
-
-        course = item.get("context_name", "")
-        title = f"[{course}] {p.get('title', 'Untitled')}" if course else p.get("title", "Untitled")
-        notes = f"Due {due.strftime('%a %b %d, %I:%M %p')}\n{link}"
+        title = f"[{it['course']}] {it['title']}" if it["course"] else it["title"]
+        when = it["due"].strftime("%a %b %d, %I:%M %p") if it["has_time"] else it["due"].strftime("%a %b %d")
+        notes = f"Due {when}\n{it['link']}\n{it['uid']}"
         svc.tasks().insert(
             tasklist=list_id,
             body={
                 "title": title,
                 "notes": notes,
                 # Google Tasks only stores the date, not the time
-                "due": f"{due.date().isoformat()}T00:00:00.000Z",
+                "due": f"{it['due'].date().isoformat()}T00:00:00.000Z",
             },
         ).execute()
         added += 1
