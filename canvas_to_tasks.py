@@ -30,7 +30,7 @@ LIST_NAME = "Assignments"
 
 # Rename classes here. Left = the tag exactly as Canvas shows it, right = what you want.
 COURSE_NAMES = {
-    # "CS 101": "Intro to CS",
+    "MWF1010_COMM_2014_83419_202609": "Comm", "MATH_3134_87672_202609": "Applied Comb"
 }
 
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "America/New_York"))
