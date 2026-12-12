@@ -26,7 +26,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 SCOPES = ["https://www.googleapis.com/auth/tasks"]
-LIST_NAME = "Assignments"
+LIST_NAME = "Canvas"
 
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "America/New_York"))
 
@@ -113,7 +113,7 @@ def existing_ids(svc, list_id):
             maxResults=100, pageToken=token,
         ).execute()
         for t in resp.get("items", []):
-            seen.add((t.get("notes") or "").strip().split("\n")[-1])
+            seen.add((t.get("title"), (t.get("due") or "")[:10]))
         token = resp.get("nextPageToken")
         if not token:
             return seen
@@ -131,16 +131,13 @@ def main():
 
     added = 0
     for it in items:
-        if it["uid"] in seen:
+                title = f"[{it['course']}] {it['title']}" if it["course"] else it["title"]
+        if (title, it["due"].date().isoformat()) in seen:
             continue
-        title = f"[{it['course']}] {it['title']}" if it["course"] else it["title"]
-        when = it["due"].strftime("%a %b %d, %I:%M %p") if it["has_time"] else it["due"].strftime("%a %b %d")
-        notes = f"Due {when}\n{it['link']}\n{it['uid']}"
         svc.tasks().insert(
             tasklist=list_id,
             body={
-                "title": title,
-                "notes": notes,
+                "title": title
                 # Google Tasks only stores the date, not the time
                 "due": f"{it['due'].date().isoformat()}T00:00:00.000Z",
             },
