@@ -26,7 +26,12 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 SCOPES = ["https://www.googleapis.com/auth/tasks"]
-LIST_NAME = "Canvas"
+LIST_NAME = "Assignments"
+
+# Rename classes here. Left = the tag exactly as Canvas shows it, right = what you want.
+COURSE_NAMES = {
+    # "CS 101": "Intro to CS",
+}
 
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "America/New_York"))
 
@@ -63,9 +68,9 @@ def get_canvas_items(start, end):
         if isinstance(d, dt.datetime):
             if d.tzinfo is None:
                 d = d.replace(tzinfo=dt.timezone.utc)
-            due, has_time = d.astimezone(TZ), True
+            due = d.astimezone(TZ)
         else:  # all-day item
-            due, has_time = dt.datetime(d.year, d.month, d.day, tzinfo=TZ), False
+            due = dt.datetime(d.year, d.month, d.day, tzinfo=TZ)
         if not (start <= due < end):
             continue
 
@@ -74,14 +79,8 @@ def get_canvas_items(start, end):
         m = re.search(r"\s*\[([^\]]+)\]\s*$", title)  # Canvas adds "[COURSE]"
         if m:
             course, title = m.group(1), title[: m.start()]
-        items.append({
-            "uid": uid,
-            "title": title.strip(),
-            "course": course,
-            "due": due,
-            "has_time": has_time,
-            "link": str(ev.get("URL", "")),
-        })
+        course = COURSE_NAMES.get(course, course)
+        items.append({"title": title.strip(), "course": course, "due": due})
     return items
 
 
@@ -104,8 +103,8 @@ def get_or_create_list(svc):
     return svc.tasklists().insert(body={"title": LIST_NAME}).execute()["id"]
 
 
-def existing_ids(svc, list_id):
-    """IDs already in the list (including completed), so we never duplicate."""
+def existing_tasks(svc, list_id):
+    """(title, due date) of tasks already in the list, so we never duplicate."""
     seen, token = set(), None
     while True:
         resp = svc.tasks().list(
@@ -127,19 +126,21 @@ def main():
     items = get_canvas_items(start, end)
     svc = get_tasks_service()
     list_id = get_or_create_list(svc)
-    seen = existing_ids(svc, list_id)
+    seen = existing_tasks(svc, list_id)
 
     added = 0
-    for it in items:
-                title = f"[{it['course']}] {it['title']}" if it["course"] else it["title"]
-        if (title, it["due"].date().isoformat()) in seen:
+    # Latest-due first, because Google Tasks puts new tasks at the top
+    for it in sorted(items, key=lambda i: i["due"], reverse=True):
+        title = f"[{it['course']}] {it['title']}" if it["course"] else it["title"]
+        due_date = it["due"].date().isoformat()
+        if (title, due_date) in seen:
             continue
         svc.tasks().insert(
             tasklist=list_id,
             body={
-                "title": title
+                "title": title,
                 # Google Tasks only stores the date, not the time
-                "due": f"{it['due'].date().isoformat()}T00:00:00.000Z",
+                "due": f"{due_date}T00:00:00.000Z",
             },
         ).execute()
         added += 1
