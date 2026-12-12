@@ -26,7 +26,8 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 SCOPES = ["https://www.googleapis.com/auth/tasks"]
-LIST_NAME = "Canvas"
+LIST_NAME = "Assignments"
+
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "America/New_York"))
 
 
